@@ -1,0 +1,62 @@
+rules_version = '2';
+service cloud.firestore {
+  match /databases/{database}/documents {
+    // Helpers
+    function isSignedIn() { return request.auth != null; }
+    function getUser(uid) { return get(/databases/$(database)/documents/users/$(uid)); }
+    function isAdmin() { return isSignedIn() && getUser(request.auth.uid).data.role == 'admin'; }
+
+    // USERS: Keep owner-write, anyone authed can read. Optional hardening commented.
+    match /users/{userId} {
+      allow read: if isSignedIn();
+      allow create, update, delete: if isSignedIn() && request.auth.uid == userId;
+      // If you want to prevent users from elevating themselves to admin/tutorApproved, replace the line above
+      // with the stricter checks from our previous version.
+    }
+
+    // REQUESTS: participants only for read/update/delete; create by sender only
+    match /requests/{requestId} {
+      allow create: if isSignedIn() && request.auth.uid == request.resource.data.senderId;
+      allow read, update, delete: if isSignedIn() && (
+        (resource.data.senderId == request.auth.uid) ||
+        (resource.data.receiverId == request.auth.uid)
+      );
+    }
+
+    // CHATS: direct messages; participants only; create by sender only
+    match /chats/{chatId} {
+      allow create: if isSignedIn() && request.auth.uid == request.resource.data.senderId;
+      allow read, update, delete: if isSignedIn() && (
+        (resource.data.senderId == request.auth.uid) ||
+        (resource.data.receiverId == request.auth.uid)
+      );
+    }
+
+    // CONVERSATIONS metadata (for chat lists): participants only
+    match /conversations/{conversationId} {
+      allow create: if isSignedIn() && request.resource.data.participantIds.hasAny([request.auth.uid]);
+      allow read, update, delete: if isSignedIn() && resource.data.participantIds.hasAny([request.auth.uid]);
+    }
+
+    // STUDY GROUPS: open to authed users; messages only by members
+    match /groups/{groupId} {
+      allow read: if isSignedIn();
+      allow create: if isSignedIn();
+      allow update, delete: if isSignedIn() && (resource.data.createdBy == request.auth.uid || isAdmin());
+
+      // Members subcollection: user manages own membership
+      match /members/{uid} {
+        allow read: if isSignedIn() && (uid == request.auth.uid || isAdmin());
+        allow create: if isSignedIn() && uid == request.auth.uid;
+        allow delete: if isSignedIn() && (uid == request.auth.uid || isAdmin());
+        allow update: if false;
+      }
+
+      // Group messages: only members may post/read
+      match /groupMessages/{messageId} {
+        allow read, create: if isSignedIn() && exists(/databases/$(database)/documents/groups/$(groupId)/members/$(request.auth.uid));
+        allow update, delete: if false;
+      }
+    }
+  }
+}
